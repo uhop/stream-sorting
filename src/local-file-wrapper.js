@@ -88,6 +88,10 @@ class LocalFileWriter extends ItemWriter {
             fileStream.removeListener('finish', onFinish);
             settle(err);
           };
+          if (this._pendingError) {
+            settle(this._pendingError);
+            return;
+          }
           fileStream.once('finish', onFinish);
           fileStream.once('error', onError);
           fileStream.end();

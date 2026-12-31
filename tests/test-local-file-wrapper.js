@@ -6,10 +6,25 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
 import LocalFileWrapper from '../src/local-file-wrapper.js';
+import sort from '../src/sort.js';
 
 import {collect} from './helpers.js';
 
 const tmpPath = () => join(tmpdir(), `lfw-${randomUUID()}.jsonl`);
+
+const withTimeout = async promise => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('operation did not settle')), 2000);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 const fileExists = async path => {
   try {
@@ -68,6 +83,40 @@ test('LocalFileWrapper: end() is idempotent', async t => {
   t.equal(p1, p2, 'second end() returns the first promise');
   await p1;
   await w.delete();
+});
+
+test('LocalFileWrapper: end rejects with an already observed write error', async t => {
+  const w = new LocalFileWrapper({path: join(tmpPath(), 'run.jsonl')});
+  const writer = w.openWriter();
+  const error = await t.rejects(writer.write('x'.repeat(1024 * 1024)));
+  t.equal(error.code, 'ENOENT');
+  const ended = writer.end();
+  t.ok(writer.ended);
+  t.equal(writer.end(), ended, 'failed end remains idempotent');
+  t.equal(await t.rejects(withTimeout(ended)), error, 'preserves the original write error');
+});
+
+test('LocalFileWrapper: close settles after a write error', async t => {
+  const w = new LocalFileWrapper({path: join(tmpPath(), 'run.jsonl')});
+  const writer = w.openWriter();
+  await t.rejects(writer.write('x'.repeat(1024 * 1024)));
+  await t.resolves(withTimeout(w.close()));
+  t.ok(writer.ended);
+});
+
+test('LocalFileWrapper: sort cleanup does not hang after a run write fails', async t => {
+  const error = await t.rejects(
+    withTimeout(
+      collect(
+        sort(['x'.repeat(1024 * 1024), 'y'], {
+          tmpDir: tmpPath(),
+          batchSize: 1,
+          compare: (a, b) => a.localeCompare(b)
+        })
+      )
+    )
+  );
+  t.equal(error.code, 'ENOENT', 'sort rejects with the file error after cleanup');
 });
 
 test('LocalFileWrapper: write after end rejects', async t => {
